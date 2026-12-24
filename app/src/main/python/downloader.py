@@ -606,7 +606,7 @@ def download_video(url, output_path, cookies_path=None, custom_headers_json=None
     except Exception as e:
         return json.dumps({'status': 'error', 'message': str(e)})
 
-def download_media_ytdlp(url, output_dir, quality='720', mode='auto', cookies_path=None, user_agent=None, custom_headers_json=None, progress_callback=None):
+def download_media_ytdlp(url, output_dir, quality='720', mode='auto', cookies_path=None, user_agent=None, custom_headers_json=None, download_subtitles=False, subtitle_langs='en', progress_callback=None):
     """
     ytdlnis-style download execution directly via yt-dlp into output_dir,
     avoiding external HTTP client 403s and raw m3u8 playlist issues.
@@ -659,6 +659,12 @@ def download_media_ytdlp(url, output_dir, quality='720', mode='auto', cookies_pa
         }
         if cookies_path and os.path.exists(cookies_path):
             base_opts['cookiefile'] = cookies_path
+        if download_subtitles and mode != 'audio':
+            langs = [lang.strip() for lang in str(subtitle_langs or 'en').split(',') if lang.strip()] or ['en']
+            base_opts['writesubtitles'] = True
+            base_opts['writeautomaticsub'] = True
+            base_opts['subtitleslangs'] = langs
+            base_opts['subtitlesformat'] = 'srt/vtt/best'
 
         # Step 1: Extract info to inspect available formats
         info_opts = dict(base_opts)
@@ -727,6 +733,17 @@ def download_media_ytdlp(url, output_dir, quality='720', mode='auto', cookies_pa
                     ydl.download([url.strip()])
 
                 if os.path.exists(vid_out) and os.path.exists(aud_out):
+                    sub_files = _collect_subtitle_files(output_dir)
+                    if download_subtitles:
+                        try:
+                            sub_opts = dict(base_opts)
+                            sub_opts['skip_download'] = True
+                            sub_opts['outtmpl'] = os.path.join(output_dir, 'sub.%(ext)s')
+                            with yt_dlp.YoutubeDL(sub_opts) as ydl:
+                                ydl.download([url.strip()])
+                            sub_files = _collect_subtitle_files(output_dir)
+                        except Exception:
+                            pass
                     return json.dumps({
                         'status': 'success',
                         'video_path': vid_out,
@@ -736,7 +753,8 @@ def download_media_ytdlp(url, output_dir, quality='720', mode='auto', cookies_pa
                         'thumbnail': raw_thumb,
                         'ext': vid_ext,
                         'extractor': str(video.get('extractor_key') or info.get('extractor_key') or ''),
-                        'media_id': str(video.get('id') or info.get('id') or '')
+                        'media_id': str(video.get('id') or info.get('id') or ''),
+                        'subtitle_paths': sub_files
                     })
 
         # Single file download (progressive MP4/WEBM, HLS assembled by yt-dlp, or audio-only)
@@ -750,7 +768,7 @@ def download_media_ytdlp(url, output_dir, quality='720', mode='auto', cookies_pa
         with yt_dlp.YoutubeDL(s_opts) as ydl:
             ydl.download([url.strip()])
 
-        files = [f for f in glob.glob(os.path.join(output_dir, 'media.*')) if not f.endswith('.part') and not f.endswith('.ytdl')]
+        files = [f for f in glob.glob(os.path.join(output_dir, 'media.*')) if not f.endswith('.part') and not f.endswith('.ytdl') and not f.lower().endswith(('.srt', '.vtt', '.ass', '.lrc'))]
         if not files:
             return json.dumps({'status': 'error', 'message': 'yt-dlp finished without producing an output file'})
 
@@ -758,6 +776,7 @@ def download_media_ytdlp(url, output_dir, quality='720', mode='auto', cookies_pa
         final_ext = os.path.splitext(downloaded_file)[1].lstrip('.') or ('m4a' if mode == 'audio' else 'mp4')
         if mode == 'audio':
             _embed_audio_metadata(downloaded_file, final_ext, video, raw_title, raw_author, raw_thumb, headers)
+        sub_files = _collect_subtitle_files(output_dir) if (download_subtitles and mode != 'audio') else []
         return json.dumps({
             'status': 'success',
             'file_path': downloaded_file,
@@ -766,10 +785,18 @@ def download_media_ytdlp(url, output_dir, quality='720', mode='auto', cookies_pa
             'thumbnail': raw_thumb,
             'ext': final_ext,
             'extractor': str(video.get('extractor_key') or info.get('extractor_key') or ''),
-            'media_id': str(video.get('id') or info.get('id') or '')
+            'media_id': str(video.get('id') or info.get('id') or ''),
+            'subtitle_paths': sub_files
         })
     except Exception as e:
         return json.dumps({'status': 'error', 'message': str(e)})
+
+
+def _collect_subtitle_files(output_dir):
+    subs = []
+    for ext in ('srt', 'vtt', 'ass', 'lrc'):
+        subs.extend(glob.glob(os.path.join(output_dir, f'*.{ext}')))
+    return sorted(set(subs))
 
 
 def _embed_audio_metadata(file_path, ext, video, raw_title, raw_author, thumb_url, headers):

@@ -455,11 +455,79 @@ class DownloaderViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     var filenameTemplate = mutableStateOf(prefs.getString("filename_template", "{author} - {title}") ?: "{author} - {title}")
+    var videoFilenameTemplate = mutableStateOf(prefs.getString("filename_template_video", prefs.getString("filename_template", "{author} - {title}") ?: "{author} - {title}") ?: "{author} - {title}")
+    var audioFilenameTemplate = mutableStateOf(prefs.getString("filename_template_audio", prefs.getString("filename_template", "{author} - {title}") ?: "{author} - {title}") ?: "{author} - {title}")
+    var imageFilenameTemplate = mutableStateOf(prefs.getString("filename_template_image", prefs.getString("filename_template", "{author} - {title}") ?: "{author} - {title}") ?: "{author} - {title}")
+    var allowSpecialCharsInFilename = mutableStateOf(prefs.getBoolean("allow_special_chars_filename", false))
 
-    fun setFilenameTemplate(template: String) {
+    var downloadSubtitles = mutableStateOf(prefs.getBoolean("download_subtitles", false))
+    var subtitleLangs = mutableStateOf(prefs.getString("subtitle_langs", "en") ?: "en")
+
+    fun setDownloadSubtitles(enabled: Boolean) {
+        downloadSubtitles.value = enabled
+        prefs.edit().putBoolean("download_subtitles", enabled).apply()
+    }
+
+    fun setSubtitleLangs(langs: String) {
+        val cleaned = langs.trim().ifEmpty { "en" }
+        subtitleLangs.value = cleaned
+        prefs.edit().putString("subtitle_langs", cleaned).apply()
+    }
+
+    fun setAllowSpecialCharsInFilename(enabled: Boolean) {
+        allowSpecialCharsInFilename.value = enabled
+        prefs.edit().putBoolean("allow_special_chars_filename", enabled).apply()
+    }
+
+    fun setFilenameTemplate(template: String, mediaType: String = "all") {
         val cleaned = template.trim().ifEmpty { "{author} - {title}" }
-        filenameTemplate.value = cleaned
-        prefs.edit().putString("filename_template", cleaned).apply()
+        when (mediaType) {
+            "video" -> {
+                videoFilenameTemplate.value = cleaned
+                prefs.edit().putString("filename_template_video", cleaned).apply()
+            }
+            "audio" -> {
+                audioFilenameTemplate.value = cleaned
+                prefs.edit().putString("filename_template_audio", cleaned).apply()
+            }
+            "image" -> {
+                imageFilenameTemplate.value = cleaned
+                prefs.edit().putString("filename_template_image", cleaned).apply()
+            }
+            else -> {
+                filenameTemplate.value = cleaned
+                videoFilenameTemplate.value = cleaned
+                audioFilenameTemplate.value = cleaned
+                imageFilenameTemplate.value = cleaned
+                prefs.edit()
+                    .putString("filename_template", cleaned)
+                    .putString("filename_template_video", cleaned)
+                    .putString("filename_template_audio", cleaned)
+                    .putString("filename_template_image", cleaned)
+                    .apply()
+            }
+        }
+    }
+
+    fun getTemplateForType(mediaType: String): String {
+        return when (mediaType) {
+            "audio" -> audioFilenameTemplate.value
+            "image" -> imageFilenameTemplate.value
+            else -> videoFilenameTemplate.value
+        }
+    }
+
+    private fun sanitizePart(raw: String, fallback: String): String {
+        val base = raw.ifBlank { fallback }
+        val illegalFs = Regex("[\\\\/:*?\"<>|\\u0000-\\u001F]")
+        return if (allowSpecialCharsInFilename.value) {
+            base.replace(illegalFs, "_").trim()
+        } else {
+            base.replace(illegalFs, "_")
+                .replace(Regex("[^\\p{L}\\p{N}\\s._()-]"), "_")
+                .replace(Regex("_+"), "_")
+                .trim()
+        }
     }
 
     fun buildFormattedFileName(
@@ -467,26 +535,24 @@ class DownloaderViewModel(application: Application) : AndroidViewModel(applicati
         author: String?,
         ext: String,
         index: Int? = null,
-        mediaId: String? = null
+        mediaId: String? = null,
+        mediaType: String = "video"
     ): String {
-        val safeAuthor = (author?.takeIf { it.isNotBlank() } ?: "Unknown")
-            .replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001F]"), "_")
-            .trim()
-        val safeTitle = title.ifBlank { "Media" }
-            .replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001F]"), "_")
-            .trim()
-        val safeId = (mediaId ?: "")
-            .replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001F]"), "_")
-            .trim()
+        val safeAuthor = sanitizePart(author?.takeIf { it.isNotBlank() } ?: "Unknown", "Unknown")
+        val safeTitle = sanitizePart(title, "Media")
+        val safeId = sanitizePart(mediaId ?: "", "")
 
-        val rendered = filenameTemplate.value
+        val activeTemplate = getTemplateForType(mediaType)
+        val renderedRaw = activeTemplate
             .replace("{author}", safeAuthor)
             .replace("{title}", safeTitle)
             .replace("{id}", safeId)
             .replace(Regex("\\s+"), " ")
-            .trim(' ', '.', '-', '_')
-            .ifEmpty { "gabi_media" }
-            .take(120)
+        val rendered = (if (allowSpecialCharsInFilename.value) {
+            renderedRaw.trim(' ', '.', '/')
+        } else {
+            renderedRaw.trim(' ', '.', '-', '_')
+        }).ifEmpty { "gabi_media" }.take(120)
 
         val suffix = if (index != null) " ($index)" else ""
         return "${rendered}${suffix}.$ext"
@@ -1350,6 +1416,8 @@ class DownloaderViewModel(application: Application) : AndroidViewModel(applicati
                 cookiesPath = cookiesPath,
                 userAgent = webViewUa,
                 customHeadersJson = customHeadersJson,
+                downloadSubtitles = downloadSubtitles.value,
+                subtitleLangs = subtitleLangs.value,
                 callback = object : com.material.downloader.api.PythonExtractor.YtdlpProgressCallback {
                     override fun onProgress(progress: Float, speedBps: Long, downloadedBytes: Long, totalBytes: Long) {
                         onProgress(progress, speedBps, downloadedBytes, totalBytes)
@@ -1373,7 +1441,8 @@ class DownloaderViewModel(application: Application) : AndroidViewModel(applicati
                 title = title,
                 author = author,
                 ext = ext,
-                mediaId = dlRes.media_id
+                mediaId = dlRes.media_id,
+                mediaType = if (item.mode == "audio") "audio" else "video"
             )
             val targetPath = when {
                 item.mode == "audio" && downloadPath.value.startsWith("Download") -> "Music/Gabi"
@@ -1411,6 +1480,27 @@ class DownloaderViewModel(application: Application) : AndroidViewModel(applicati
             } ?: return@withContext Result.failure(Exception("Could not open output stream"))
 
             downloader.finalizeFile(targetUri, fileName, title, author)
+            dlRes.subtitle_paths?.forEach { subPath ->
+                try {
+                    val subFile = java.io.File(subPath)
+                    if (subFile.exists() && subFile.length() > 0L) {
+                        val subExt = subFile.extension.ifBlank { "srt" }
+                        val baseName = fileName.substringBeforeLast('.')
+                        val subName = "${baseName}.$subExt"
+                        val subUri = if (selectedFolderUri.value != null) {
+                            downloader.createSafUri(Uri.parse(selectedFolderUri.value), subName)
+                        } else {
+                            downloader.createMediaStoreUri(subName, targetPath, title, author)
+                        }
+                        if (subUri != null) {
+                            getApplication<Application>().contentResolver.openOutputStream(subUri)?.use { outStream ->
+                                subFile.inputStream().use { inStream -> inStream.copyTo(outStream) }
+                            }
+                            downloader.finalizeFile(subUri, subName, title, author)
+                        }
+                    }
+                } catch (_: Exception) {}
+            }
             com.material.downloader.util.DownloadArchiveManager.addSuccessEntry(
                 context = getApplication(),
                 url = item.url,
@@ -1517,7 +1607,8 @@ class DownloaderViewModel(application: Application) : AndroidViewModel(applicati
                         title = title,
                         author = author,
                         ext = extension,
-                        index = index + 1
+                        index = index + 1,
+                        mediaType = "image"
                     )
                     val targetPath = when {
                         isGallery && downloadPath.value == "Downloads/Gabi" -> "Pictures/Gabi"
@@ -1574,7 +1665,8 @@ class DownloaderViewModel(application: Application) : AndroidViewModel(applicati
                     title = title,
                     author = author,
                     ext = extension,
-                    mediaId = result.media_id
+                    mediaId = result.media_id,
+                    mediaType = if (isGallery) "image" else if (mode == "audio") "audio" else "video"
                 )
                 val targetPath = when {
                     isGallery && downloadPath.value.startsWith("Download") -> "Pictures/Gabi"

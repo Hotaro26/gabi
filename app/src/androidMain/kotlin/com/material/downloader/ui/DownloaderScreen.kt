@@ -3582,18 +3582,35 @@ fun DownloadsSettingsScreen(viewModel: DownloaderViewModel, onBack: () -> Unit, 
         Text("Customize how downloaded files are named. Author and Title are also saved in file metadata.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
         var showTemplateDialog by remember { mutableStateOf(false) }
-        val currentTemplate = viewModel.filenameTemplate.value
-        val previewFilename = remember(currentTemplate) {
-            viewModel.buildFormattedFileName(title = "Sample Video Title", author = "Creator Name", ext = "mp4")
+        var templateTargetType by remember { mutableStateOf("video") }
+        val videoTemplate = viewModel.videoFilenameTemplate.value
+        val audioTemplate = viewModel.audioFilenameTemplate.value
+        val imageTemplate = viewModel.imageFilenameTemplate.value
+        val allowSpecialChars = viewModel.allowSpecialCharsInFilename.value
+        val previewFilename = remember(videoTemplate, allowSpecialChars) {
+            viewModel.buildFormattedFileName(title = "Sample Video Title!", author = "Creator Name", ext = "mp4", mediaType = "video")
         }
 
         if (showTemplateDialog) {
-            var tempTemplate by remember(currentTemplate) { mutableStateOf(currentTemplate) }
+            val activeSaved = viewModel.getTemplateForType(templateTargetType)
+            var tempTemplate by remember(templateTargetType, activeSaved) { mutableStateOf(activeSaved) }
             androidx.compose.material3.AlertDialog(
                 onDismissRequest = { showTemplateDialog = false },
-                title = { Text("Filename Template") },
+                title = { Text("Filename Templates") },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf("video" to "Video", "audio" to "Audio", "image" to "Image").forEach { (key, label) ->
+                                FilterChip(
+                                    selected = templateTargetType == key,
+                                    onClick = { templateTargetType = key },
+                                    label = { Text(label, maxLines = 1) }
+                                )
+                            }
+                        }
                         Text(
                             "Available tokens: {author}, {title}, {id}",
                             style = MaterialTheme.typography.bodySmall,
@@ -3603,7 +3620,7 @@ fun DownloadsSettingsScreen(viewModel: DownloaderViewModel, onBack: () -> Unit, 
                             value = tempTemplate,
                             onValueChange = { tempTemplate = it },
                             singleLine = true,
-                            label = { Text("Template") },
+                            label = { Text("Template ($templateTargetType)") },
                             modifier = Modifier.fillMaxWidth()
                         )
                         val quickPresets = listOf("{author} - {title}", "{title} - {author}", "{title}", "{author}_{title}_{id}")
@@ -3635,7 +3652,7 @@ fun DownloadsSettingsScreen(viewModel: DownloaderViewModel, onBack: () -> Unit, 
                 },
                 confirmButton = {
                     TextButton(onClick = {
-                        viewModel.setFilenameTemplate(tempTemplate)
+                        viewModel.setFilenameTemplate(tempTemplate, templateTargetType)
                         showTemplateDialog = false
                     }) { Text("Save") }
                 },
@@ -3657,8 +3674,70 @@ fun DownloadsSettingsScreen(viewModel: DownloaderViewModel, onBack: () -> Unit, 
             ) {
                 Icon(Icons.Default.Edit, null, tint = MaterialTheme.colorScheme.primary)
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Filename Template: $currentTemplate", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                    Text("Preview: $previewFilename", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Filename Templates (Video / Audio / Image)", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Text("Video: $videoTemplate | Preview: $previewFilename", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+
+        OutlinedCard(
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            shape = RoundedCornerShape(16.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text("Keep punctuation & emojis", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Text("Only strip characters illegal on Android storage instead of replacing punctuation.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(
+                    checked = allowSpecialChars,
+                    onCheckedChange = { viewModel.setAllowSpecialCharsInFilename(it) }
+                )
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+        Text("Subtitles", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text("Download subtitles (.srt / .vtt) alongside videos when available.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+        val subtitlesEnabled = viewModel.downloadSubtitles.value
+        val currentSubLangs = viewModel.subtitleLangs.value
+        var subLangsInput by remember(currentSubLangs) { mutableStateOf(currentSubLangs) }
+
+        OutlinedCard(
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            shape = RoundedCornerShape(16.dp)
+        ) {
+            Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Download Subtitles", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text("Uses yt-dlp manual & auto-generated subtitles.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(
+                        checked = subtitlesEnabled,
+                        onCheckedChange = { viewModel.setDownloadSubtitles(it) }
+                    )
+                }
+                if (subtitlesEnabled) {
+                    OutlinedTextField(
+                        value = subLangsInput,
+                        onValueChange = {
+                            subLangsInput = it
+                            viewModel.setSubtitleLangs(it)
+                        },
+                        label = { Text("Subtitle languages (comma-separated, e.g. en,es)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
         }
@@ -4370,6 +4449,22 @@ fun LicenseItem(name: String, license: String) {
     }
 }
 
+private fun detectPlatformFromUrl(url: String): String {
+    val lower = url.trim().lowercase()
+    return when {
+        lower.contains("youtube.com") || lower.contains("youtu.be") -> "YouTube"
+        lower.contains("pinterest.") || lower.contains("pin.it") -> "Pinterest"
+        lower.contains("instagram.com") || lower.contains("instagr.am") -> "Instagram"
+        lower.contains("tiktok.com") -> "TikTok"
+        lower.contains("twitter.com") || lower.contains("x.com") || lower.contains("t.co/") -> "X / Twitter"
+        lower.contains("reddit.com") || lower.contains("redd.it") -> "Reddit"
+        lower.contains("soundcloud.com") -> "SoundCloud"
+        lower.contains("pixiv.net") -> "Pixiv"
+        lower.contains("twitch.tv") -> "Twitch"
+        else -> "Other"
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LogsTab(
@@ -4381,7 +4476,29 @@ fun LogsTab(
 ) {
     var itemToDelete by remember { mutableStateOf<com.material.downloader.model.DownloadLog?>(null) }
     var selectedLog by remember { mutableStateOf<com.material.downloader.model.DownloadLog?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedPlatform by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
+
+    val availablePlatforms = remember(history) {
+        history.map { detectPlatformFromUrl(it.url) }.distinct()
+    }
+    LaunchedEffect(availablePlatforms) {
+        if (selectedPlatform != null && selectedPlatform !in availablePlatforms) {
+            selectedPlatform = null
+        }
+    }
+    val filteredHistory = remember(history, searchQuery, selectedPlatform) {
+        val q = searchQuery.trim().lowercase()
+        history.filter { log ->
+            val matchesPlatform = selectedPlatform == null || detectPlatformFromUrl(log.url) == selectedPlatform
+            val matchesQuery = q.isEmpty() ||
+                log.title.lowercase().contains(q) ||
+                (log.author?.lowercase()?.contains(q) == true) ||
+                log.url.lowercase().contains(q)
+            matchesPlatform && matchesQuery
+        }
+    }
     
     if (itemToDelete != null) {
         AlertDialog(
@@ -4406,17 +4523,60 @@ fun LogsTab(
             .padding(horizontal = 16.dp)
             .padding(top = 16.dp + contentPadding.calculateTopPadding())
     ) {
-        Text(stringResource(R.string.recent_downloads), style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(bottom = 16.dp))
+        Text(stringResource(R.string.recent_downloads), style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(bottom = 12.dp))
         if (history.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(stringResource(R.string.no_history_yet), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.outline)
             }
         } else {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Search downloads...") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(Icons.Default.Close, contentDescription = "Clear search")
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+            )
+            if (availablePlatforms.isNotEmpty()) {
+                androidx.compose.foundation.lazy.LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                ) {
+                    item {
+                        FilterChip(
+                            selected = selectedPlatform == null,
+                            onClick = { selectedPlatform = null },
+                            label = { Text("All (${history.size})") }
+                        )
+                    }
+                    items(availablePlatforms.size) { idx ->
+                        val platform = availablePlatforms[idx]
+                        FilterChip(
+                            selected = selectedPlatform == platform,
+                            onClick = { selectedPlatform = if (selectedPlatform == platform) null else platform },
+                            label = { Text(platform) }
+                        )
+                    }
+                }
+            }
+            if (filteredHistory.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("No matching downloads", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.outline)
+                }
+            } else {
             LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(top = 16.dp, bottom = 24.dp + contentPadding.calculateBottomPadding())
+                contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp + contentPadding.calculateBottomPadding())
             ) {
-                items(history, key = { it.id }) { log ->
+                items(filteredHistory, key = { it.id }) { log ->
                     val dismissState = rememberSwipeToDismissBoxState(
                         confirmValueChange = {
                             if (it == SwipeToDismissBoxValue.EndToStart || it == SwipeToDismissBoxValue.StartToEnd) {
@@ -4509,6 +4669,7 @@ fun LogsTab(
                         }
                     )
                 }
+            }
             }
         }
     }
