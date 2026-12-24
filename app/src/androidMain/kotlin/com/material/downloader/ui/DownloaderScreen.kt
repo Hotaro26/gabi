@@ -3342,16 +3342,14 @@ fun DownloadsSettingsScreen(viewModel: DownloaderViewModel, onBack: () -> Unit, 
         uri?.let {
             val engine = targetEngineForCookies ?: return@let
             try {
-                val inputStream = context.contentResolver.openInputStream(it)
-                val cookiesFile = java.io.File(context.filesDir, "${engine}_cookies.txt")
-                inputStream?.use { input ->
-                    cookiesFile.outputStream().use { output ->
-                        input.copyTo(output)
-                    }
+                val content = context.contentResolver.openInputStream(it)?.bufferedReader()?.use { reader -> reader.readText() }.orEmpty()
+                val importedCount = viewModel.importCookiesTxt(engine, content)
+                if (importedCount > 0) {
+                    if (engine == "yt_dlp") ytCookies = true else galleryCookies = true
+                    android.widget.Toast.makeText(context, "Cookies imported for $engine", android.widget.Toast.LENGTH_SHORT).show()
+                } else {
+                    android.widget.Toast.makeText(context, "No valid cookies found in file", android.widget.Toast.LENGTH_SHORT).show()
                 }
-                viewModel.saveSetting("${engine}_cookies_path", cookiesFile.absolutePath)
-                if (engine == "yt_dlp") ytCookies = true else galleryCookies = true
-                android.widget.Toast.makeText(context, "Cookies imported for $engine", android.widget.Toast.LENGTH_SHORT).show()
             } catch(e: Exception) {
                 android.widget.Toast.makeText(context, "Failed to import cookies", android.widget.Toast.LENGTH_SHORT).show()
             }
@@ -3910,6 +3908,8 @@ fun saveCookiesToNetscapeFormat(context: android.content.Context, url: String, c
 fun CookieExtractorDialog(initialUrl: String = "https://youtube.com", fileName: String, onDismiss: () -> Unit, onCookiesExtracted: (String, String) -> Unit) {
     var url by remember { mutableStateOf(initialUrl) }
     var currentUrl by remember { mutableStateOf(initialUrl) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var lastLoadedUrl by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -3923,38 +3923,77 @@ fun CookieExtractorDialog(initialUrl: String = "https://youtube.com", fileName: 
                         modifier = Modifier.weight(1f),
                         singleLine = true,
                         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Go),
-                        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = { currentUrl = url })
+                        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = {
+                            currentUrl = url
+                            lastLoadedUrl = null
+                        })
                     )
-                    IconButton(onClick = { currentUrl = url }) { Icon(Icons.Default.Search, "Go") }
+                    IconButton(onClick = {
+                        currentUrl = url
+                        lastLoadedUrl = null
+                    }) { Icon(Icons.Default.Search, "Go") }
                 }
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     AndroidView(
                         factory = { ctx ->
                             WebView(ctx).apply {
+                                webViewRef = this
                                 layoutParams = android.view.ViewGroup.LayoutParams(
                                     android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                                     android.view.ViewGroup.LayoutParams.MATCH_PARENT
                                 )
                                 settings.javaScriptEnabled = true
                                 settings.domStorageEnabled = true
+                                CookieManager.getInstance().setAcceptCookie(true)
+                                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                                 webViewClient = object : WebViewClient() {
                                     override fun onPageFinished(view: WebView?, loadedUrl: String?) {
                                         super.onPageFinished(view, loadedUrl)
                                         loadedUrl?.let { url = it }
                                     }
                                 }
+                                lastLoadedUrl = currentUrl
                                 loadUrl(currentUrl)
                             }
                         },
-                        update = { it.loadUrl(currentUrl) }
+                        update = { view ->
+                            webViewRef = view
+                            if (currentUrl != lastLoadedUrl) {
+                                lastLoadedUrl = currentUrl
+                                view.loadUrl(currentUrl)
+                            }
+                        }
                     )
                 }
                 Button(
                     onClick = {
                         val cookieManager = CookieManager.getInstance()
-                        val cookies = cookieManager.getCookie(currentUrl)
-                        if (!cookies.isNullOrEmpty()) {
-                            onCookiesExtracted(currentUrl, cookies)
+                        cookieManager.flush()
+                        val activeUrl = webViewRef?.url ?: url
+                        val parsedHost = android.net.Uri.parse(activeUrl).host
+                        val candidateUrls = buildList {
+                            add(activeUrl)
+                            if (!parsedHost.isNullOrBlank()) {
+                                val rootHost = parsedHost.removePrefix("www.").removePrefix("m.").removePrefix("mobile.")
+                                add("https://$rootHost/")
+                                add("https://www.$rootHost/")
+                            }
+                        }.distinct()
+
+                        val merged = linkedMapOf<String, String>()
+                        for (candidate in candidateUrls) {
+                            val raw = cookieManager.getCookie(candidate).orEmpty()
+                            for (part in raw.split(";")) {
+                                val kv = part.trim().split("=", limit = 2)
+                                if (kv.size == 2 && kv[0].isNotBlank()) {
+                                    merged[kv[0].trim()] = kv[1].trim()
+                                }
+                            }
+                        }
+
+                        if (merged.isNotEmpty()) {
+                            val combined = merged.entries.joinToString("; ") { "${it.key}=${it.value}" }
+                            onCookiesExtracted(activeUrl, combined)
                             onDismiss()
                         } else {
                             android.widget.Toast.makeText(context, "No cookies found", android.widget.Toast.LENGTH_SHORT).show()
@@ -4882,7 +4921,11 @@ fun CookiesSettingsScreen(viewModel: DownloaderViewModel, onBack: () -> Unit, co
             ) {
                 OutlinedTextField(
                     value = tempUrl,
-                    onValueChange = { tempUrl = it },
+                    onValueChange = {
+                        tempUrl = it
+                        val suggested = viewModel.getDynamicEngine(it)
+                        selectedTag = if (suggested == "gallery-dl") "gallery_dl" else "yt_dlp"
+                    },
                     label = { Text(stringResource(R.string.url)) },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true

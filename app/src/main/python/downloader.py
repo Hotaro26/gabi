@@ -43,7 +43,7 @@ def extract_info(url, quality='720', mode='auto', engine='yt-dlp', cookies_path=
     if is_playlist_url(url):
         return extract_playlist(url, cookies_path, user_agent, custom_headers_json)
     if engine == 'gallery-dl':
-        return extract_gallery(url, cookies_path, custom_headers_json)
+        return extract_gallery(url, cookies_path, custom_headers_json, user_agent)
     else:
         return extract_video(url, quality, mode, cookies_path, user_agent, custom_headers_json)
 
@@ -385,7 +385,7 @@ def extract_video(url, quality='720', mode='auto', cookies_path=None, user_agent
             except Exception as e:
                 return json.dumps({'status': 'error', 'message': f"yt-dlp error: {str(e)}"})
 
-def extract_gallery(url, cookies_path=None, custom_headers_json=None):
+def extract_gallery(url, cookies_path=None, custom_headers_json=None, user_agent=None):
     with extraction_lock:
         try:
             from gallery_dl import job
@@ -394,6 +394,8 @@ def extract_gallery(url, cookies_path=None, custom_headers_json=None):
             gallery_dl.config.set(("extractor",), "base-directory", ".")
             if cookies_path and os.path.exists(cookies_path):
                 gallery_dl.config.set(("extractor",), "cookies", cookies_path)
+            if user_agent:
+                gallery_dl.config.set(("extractor",), "user-agent", user_agent)
             
             custom_headers = parse_custom_headers(custom_headers_json)
             if custom_headers:

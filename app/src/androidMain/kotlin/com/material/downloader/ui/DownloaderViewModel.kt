@@ -195,6 +195,45 @@ class DownloaderViewModel(application: Application) : AndroidViewModel(applicati
         saveCookieSessions(list)
     }
 
+    fun importCookiesTxt(engine: String, content: String): Int {
+        val grouped = linkedMapOf<String, MutableMap<String, String>>()
+        for (rawLine in content.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#")) continue
+            val parts = line.split("\t")
+            if (parts.size >= 7) {
+                val domain = normalizeCookieDomain(parts[0])
+                val name = parts[5].trim()
+                val value = parts[6].trim()
+                if (domain.isNotEmpty() && name.isNotEmpty()) {
+                    grouped.getOrPut(domain) { linkedMapOf() }[name] = value
+                }
+            }
+        }
+        if (grouped.isEmpty()) return 0
+        val imported = grouped.map { (domain, pairs) ->
+            CookieSession(
+                id = java.util.UUID.randomUUID().toString(),
+                domain = domain,
+                cookieString = pairs.entries.joinToString("; ") { "${it.key}=${it.value}" },
+                engine = engine
+            )
+        }
+        saveCookieSessions(_cookieSessions.value + imported)
+        return imported.size
+    }
+
+    private fun normalizeCookieDomain(rawDomain: String): String {
+        var d = rawDomain.trim().lowercase().trimStart('.')
+        for (prefix in listOf("www.", "m.", "mobile.")) {
+            if (d.startsWith(prefix) && d.indexOf('.', prefix.length) != -1) {
+                d = d.removePrefix(prefix)
+                break
+            }
+        }
+        return d
+    }
+
     private fun saveCookieSessions(sessions: List<CookieSession>) {
         _cookieSessions.value = sessions
         val jsonStr = kotlinx.serialization.json.Json.encodeToString(sessions)
@@ -218,14 +257,18 @@ class DownloaderViewModel(application: Application) : AndroidViewModel(applicati
         out.append("# Netscape HTTP Cookie File\n\n")
         
         for (session in sessions) {
+            val normalizedDomain = normalizeCookieDomain(session.domain)
+            if (normalizedDomain.isEmpty()) continue
+            val domainWithDot = ".$normalizedDomain"
             val cookies = session.cookieString.split(";")
             for (cookie in cookies) {
                 val parts = cookie.trim().split("=", limit = 2)
                 if (parts.size == 2) {
-                    val name = parts[0]
-                    val value = parts[1]
-                    val domainWithDot = if (session.domain.startsWith(".")) session.domain else ".${session.domain}"
-                    out.append("$domainWithDot\tTRUE\t/\tFALSE\t2147483647\t$name\t$value\n")
+                    val name = parts[0].trim()
+                    val value = parts[1].trim()
+                    if (name.isNotEmpty()) {
+                        out.append("$domainWithDot\tTRUE\t/\tFALSE\t2147483647\t$name\t$value\n")
+                    }
                 }
             }
         }
