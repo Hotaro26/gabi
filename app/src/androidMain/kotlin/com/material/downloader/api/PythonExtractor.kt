@@ -104,6 +104,8 @@ class PythonExtractor {
         cookiesPath: String? = null,
         userAgent: String? = null,
         customHeadersJson: String? = null,
+        downloadSubtitles: Boolean = false,
+        subtitleLangs: String = "en",
         callback: YtdlpProgressCallback? = null
     ): YtdlpDownloadResult {
         return try {
@@ -117,6 +119,8 @@ class PythonExtractor {
                 cookiesPath,
                 userAgent,
                 customHeadersJson,
+                downloadSubtitles,
+                subtitleLangs,
                 callback
             ).toString()
             json.decodeFromString<YtdlpDownloadResult>(resultJson)
@@ -158,7 +162,8 @@ data class YtdlpDownloadResult(
     val ext: String? = null,
     val message: String? = null,
     val extractor: String? = null,
-    val media_id: String? = null
+    val media_id: String? = null,
+    val subtitle_paths: List<String>? = null
 )
 
 @Serializable
@@ -182,5 +187,6 @@ data class ExtractionResult(
     val playlist_title: String? = null,
     val playlist_items: List<PlaylistItem>? = null,
     val extractor: String? = null,
-    val media_id: String? = null
+    val media_id: String? = null,
+    val subtitle_paths: List<String>? = null
 )
