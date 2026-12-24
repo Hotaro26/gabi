@@ -756,6 +756,8 @@ def download_media_ytdlp(url, output_dir, quality='720', mode='auto', cookies_pa
 
         downloaded_file = files[0]
         final_ext = os.path.splitext(downloaded_file)[1].lstrip('.') or ('m4a' if mode == 'audio' else 'mp4')
+        if mode == 'audio':
+            _embed_audio_metadata(downloaded_file, final_ext, video, raw_title, raw_author, raw_thumb, headers)
         return json.dumps({
             'status': 'success',
             'file_path': downloaded_file,
@@ -768,3 +770,83 @@ def download_media_ytdlp(url, output_dir, quality='720', mode='auto', cookies_pa
         })
     except Exception as e:
         return json.dumps({'status': 'error', 'message': str(e)})
+
+
+def _embed_audio_metadata(file_path, ext, video, raw_title, raw_author, thumb_url, headers):
+    """Embed title, artist, album, year, genre, and cover art into downloaded audio."""
+    try:
+        title = str(video.get('track') or raw_title or '').strip()
+        artist = str(video.get('artist') or video.get('creator') or raw_author or '').strip()
+        album = str(video.get('album') or '').strip()
+        genre = str(video.get('genre') or '').strip()
+        release_year = str(video.get('release_year') or '').strip()
+        if not release_year:
+            upload_date = str(video.get('upload_date') or '').strip()
+            if len(upload_date) >= 4 and upload_date[:4].isdigit():
+                release_year = upload_date[:4]
+
+        cover_bytes = None
+        if thumb_url and str(thumb_url).startswith(('http://', 'https://')):
+            try:
+                import requests
+                resp = requests.get(thumb_url, headers=headers, timeout=15)
+                if resp.status_code == 200 and resp.content:
+                    cover_bytes = resp.content
+            except Exception:
+                cover_bytes = None
+
+        ext_lower = ext.lower()
+        if ext_lower in ('m4a', 'mp4', 'aac'):
+            from mutagen.mp4 import MP4, MP4Cover
+            audio = MP4(file_path)
+            if title:
+                audio['\xa9nam'] = [title]
+            if artist:
+                audio['\xa9ART'] = [artist]
+            if album:
+                audio['\xa9alb'] = [album]
+            if release_year:
+                audio['\xa9day'] = [release_year]
+            if genre:
+                audio['\xa9gen'] = [genre]
+            if cover_bytes:
+                fmt = MP4Cover.FORMAT_PNG if cover_bytes.startswith(b'\x89PNG') else MP4Cover.FORMAT_JPEG
+                audio['covr'] = [MP4Cover(cover_bytes, imageformat=fmt)]
+            audio.save()
+        elif ext_lower == 'mp3':
+            from mutagen.id3 import ID3, TIT2, TPE1, TALB, TDRC, TCON, APIC, ID3NoHeaderError
+            try:
+                tags = ID3(file_path)
+            except ID3NoHeaderError:
+                tags = ID3()
+            if title:
+                tags['TIT2'] = TIT2(encoding=3, text=title)
+            if artist:
+                tags['TPE1'] = TPE1(encoding=3, text=artist)
+            if album:
+                tags['TALB'] = TALB(encoding=3, text=album)
+            if release_year:
+                tags['TDRC'] = TDRC(encoding=3, text=release_year)
+            if genre:
+                tags['TCON'] = TCON(encoding=3, text=genre)
+            if cover_bytes:
+                mime = 'image/png' if cover_bytes.startswith(b'\x89PNG') else 'image/jpeg'
+                tags['APIC'] = APIC(encoding=3, mime=mime, type=3, desc='Cover', data=cover_bytes)
+            tags.save(file_path)
+        elif ext_lower in ('ogg', 'opus'):
+            from mutagen import File as MutagenFile
+            audio = MutagenFile(file_path)
+            if audio is not None:
+                if title:
+                    audio['title'] = [title]
+                if artist:
+                    audio['artist'] = [artist]
+                if album:
+                    audio['album'] = [album]
+                if release_year:
+                    audio['date'] = [release_year]
+                if genre:
+                    audio['genre'] = [genre]
+                audio.save()
+    except Exception:
+        pass

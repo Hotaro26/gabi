@@ -81,15 +81,31 @@ class DownloaderViewModel(application: Application) : AndroidViewModel(applicati
             
             // Remote image URL from preview
             if (!thumbnailUrl.isNullOrEmpty() && (thumbnailUrl.startsWith("http://") || thumbnailUrl.startsWith("https://"))) {
-                java.net.URL(thumbnailUrl).openStream().use { input ->
-                    thumbFile.outputStream().use { output ->
-                        input.copyTo(output)
+                try {
+                    val conn = (java.net.URL(thumbnailUrl).openConnection() as java.net.HttpURLConnection).apply {
+                        connectTimeout = 10000
+                        readTimeout = 15000
+                        instanceFollowRedirects = true
+                        setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+                        setRequestProperty("Accept", "image/*,*/*;q=0.8")
                     }
+                    if (conn.responseCode in 200..299) {
+                        conn.inputStream.use { input ->
+                            thumbFile.outputStream().use { output ->
+                                input.copyTo(output)
+                            }
+                        }
+                        if (thumbFile.exists() && thumbFile.length() > 0L) {
+                            return@withContext thumbFile.absolutePath
+                        }
+                    }
+                    if (thumbFile.exists()) thumbFile.delete()
+                } catch (_: Exception) {
+                    if (thumbFile.exists()) thumbFile.delete()
                 }
-                return@withContext thumbFile.absolutePath
             }
 
-            // Local video/media file frame extraction
+            // Local video/media file frame or image decoding fallback
             if (!mediaPath.isNullOrEmpty()) {
                 val retriever = android.media.MediaMetadataRetriever()
                 try {
@@ -106,9 +122,41 @@ class DownloaderViewModel(application: Application) : AndroidViewModel(applicati
                         return@withContext thumbFile.absolutePath
                     }
                 } catch (e: Exception) {
-                    // Ignore retriever failure
+                    // Ignore retriever failure and try decoding as image below
                 } finally {
                     try { retriever.release() } catch (e: Exception) {}
+                }
+
+                // Image fallback (for gallery/photo downloads)
+                try {
+                    val stream = if (mediaPath.startsWith("content://") || mediaPath.startsWith("file://")) {
+                        context.contentResolver.openInputStream(Uri.parse(mediaPath))
+                    } else {
+                        java.io.File(mediaPath).takeIf { it.exists() }?.inputStream()
+                    }
+                    val bitmap = stream?.use { android.graphics.BitmapFactory.decodeStream(it) }
+                    if (bitmap != null) {
+                        val maxDim = 512f
+                        val scale = minOf(1f, maxDim / maxOf(bitmap.width, bitmap.height).coerceAtLeast(1))
+                        val scaled = if (scale < 1f) {
+                            android.graphics.Bitmap.createScaledBitmap(
+                                bitmap,
+                                (bitmap.width * scale).toInt().coerceAtLeast(1),
+                                (bitmap.height * scale).toInt().coerceAtLeast(1),
+                                true
+                            )
+                        } else bitmap
+                        thumbFile.outputStream().use { out ->
+                            scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, out)
+                        }
+                        if (scaled !== bitmap) scaled.recycle()
+                        bitmap.recycle()
+                        if (thumbFile.exists() && thumbFile.length() > 0L) {
+                            return@withContext thumbFile.absolutePath
+                        }
+                    }
+                } catch (_: Exception) {
+                    if (thumbFile.exists()) thumbFile.delete()
                 }
             }
         } catch (e: Exception) {
@@ -446,7 +494,43 @@ class DownloaderViewModel(application: Application) : AndroidViewModel(applicati
 
     suspend fun hasDownloadedUrl(url: String): Boolean {
         return withContext(Dispatchers.IO) {
-            com.material.downloader.util.DownloadArchiveManager.isArchived(getApplication(), url)
+            if (com.material.downloader.util.DownloadArchiveManager.isArchived(getApplication(), url)) {
+                return@withContext true
+            }
+            val resolved = resolveShortUrlRedirect(url)
+            if (resolved != null && resolved != url) {
+                return@withContext com.material.downloader.util.DownloadArchiveManager.isArchived(getApplication(), resolved)
+            }
+            false
+        }
+    }
+
+    private fun resolveShortUrlRedirect(rawUrl: String): String? {
+        return try {
+            val host = (java.net.URI(rawUrl.trim()).host ?: "").lowercase().removePrefix("www.")
+            val shortHosts = setOf("pin.it", "vm.tiktok.com", "vt.tiktok.com", "t.co", "instagr.am", "redd.it", "bit.ly")
+            if (host !in shortHosts) return null
+            var current = rawUrl.trim()
+            repeat(5) {
+                val conn = (java.net.URL(current).openConnection() as java.net.HttpURLConnection).apply {
+                    instanceFollowRedirects = false
+                    connectTimeout = 5000
+                    readTimeout = 5000
+                    requestMethod = "HEAD"
+                    setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+                }
+                val code = conn.responseCode
+                val location = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (code in 300..399 && !location.isNullOrBlank()) {
+                    current = java.net.URL(java.net.URL(current), location).toString()
+                } else {
+                    return current
+                }
+            }
+            current
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -1472,7 +1556,7 @@ class DownloaderViewModel(application: Application) : AndroidViewModel(applicati
                         extractorKey = result.extractor,
                         mediaId = result.media_id
                     )
-                    val cachedThumb = saveThumbnailToCache(item.thumbnail ?: result.thumbnail, null)
+                    val cachedThumb = saveThumbnailToCache(item.thumbnail ?: result.thumbnail, firstSavedUri)
                     logDao.insertLog(DownloadLog(title = "${result.title ?: item.title} ($succeededCount images)", url = url, status = "Success", thumbnailPath = cachedThumb, author = result.author ?: item.author))
                     notificationHelper.showProgressNotification(notificationId, result.title ?: item.title, 100)
                     onProgress(1f, 0L, 0L, 0L)
