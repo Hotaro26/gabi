@@ -80,4 +80,5 @@ jobs:
           body: |
             Automated pre-release build from commit `${{ steps.meta.outputs.short_sha }}` on `master`.
           prerelease: true
+          generate_release_notes: true
           files: ${{ steps.meta.outputs.apk }}
