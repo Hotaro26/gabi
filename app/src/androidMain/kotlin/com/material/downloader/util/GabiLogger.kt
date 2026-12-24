@@ -98,4 +98,41 @@ object GabiLogger {
         val file = File(dir, "crash_dump.txt")
         return if (file.exists()) file.readText() else null
     }
+
+    fun exportFullLogs(context: android.content.Context, consoleLogs: List<String> = emptyList()): File {
+        val outFile = File(context.cacheDir, "gabi_logcat.txt")
+        val logcatOutput = try {
+            val process = ProcessBuilder("logcat", "-d", "-v", "time")
+                .redirectErrorStream(true)
+                .start()
+            val text = process.inputStream.bufferedReader().use { it.readText() }
+            process.waitFor()
+            text
+        } catch (e: Exception) {
+            "Failed to capture logcat: ${e.message}\n"
+        }
+
+        val report = buildString {
+            appendLine("=== GABI DIAGNOSTIC LOGS ===")
+            appendLine("Time:       ${dateFormat.format(Date())}")
+            appendLine("Device:     ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})")
+            appendLine("Android OS: API ${Build.VERSION.SDK_INT} (Android ${Build.VERSION.RELEASE})")
+            appendLine("ABIs:       ${Build.SUPPORTED_ABIS.joinToString(", ")}")
+            appendLine()
+            if (consoleLogs.isNotEmpty()) {
+                appendLine("=== IN-APP CONSOLE LOGS ===")
+                consoleLogs.forEach { appendLine(it) }
+                appendLine()
+            }
+            getCrashDump()?.let { crash ->
+                appendLine("=== LAST CRASH DUMP ===")
+                appendLine(crash)
+                appendLine()
+            }
+            appendLine("=== ANDROID LOGCAT ===")
+            appendLine(logcatOutput)
+        }
+        outFile.writeText(report)
+        return outFile
+    }
 }
